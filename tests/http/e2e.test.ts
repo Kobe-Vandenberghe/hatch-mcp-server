@@ -6,7 +6,9 @@ import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { createHttpApp } from '../../src/presentation/http/createHttpApp.js'
 import { loadConfig } from '../../src/infrastructure/config/Config.js'
+import { FetchHatchApi } from '../../src/infrastructure/http/FetchHatchApi.js'
 import { Logger } from '../../src/infrastructure/logging/Logger.js'
+import { connect as netConnect, type Socket } from 'node:net'
 
 const KEY_ONE = 'ak_e2e_key_one'
 const KEY_TWO = 'ak_e2e_key_two'
@@ -61,7 +63,21 @@ async function startHarness(): Promise<TestHarness> {
     HATCH_REQUEST_TIMEOUT_MS: '5000',
   })
   const logger = new Logger('info', (line) => logLines.push(line))
-  const appServer = createHttpApp({ config, logger })
+  const appServer = createHttpApp({
+    settings: {
+      mcpPath: '/mcp',
+      maxBodyBytes: 1048576,
+      allowedOrigins: [],
+      allowedHosts: [],
+    },
+    logger,
+    hatchApiFactory: (apiKey) =>
+      new FetchHatchApi({
+        baseUrl: config.hatchApiBaseUrl,
+        timeoutMs: config.hatchRequestTimeoutMs,
+        apiKey,
+      }),
+  })
   await new Promise<void>((resolve) => appServer.listen(0, '127.0.0.1', resolve))
   const appPort = (appServer.address() as AddressInfo).port
 
@@ -223,3 +239,65 @@ describe('HTTP end-to-end', () => {
     }
   })
 })
+
+describe('HTTP robustness', () => {
+  it('answers 400 to a malformed request target and keeps serving (F1)', async () => {
+    const harness = await startHarness()
+    try {
+      const raw = await sendRaw(harness.appPort, 'GET http://[ HTTP/1.1\r\nHost: localhost\r\n\r\n')
+      assert.match(raw, /HTTP\/1\.1 400/)
+      const health = await fetch(`http://127.0.0.1:${harness.appPort}/healthz`)
+      assert.equal(health.status, 200)
+    } finally {
+      await harness.close()
+    }
+  })
+
+  it('rejects bodies above MAX_BODY_BYTES with 413 (F2)', async () => {
+    const harness = await startHarness()
+    try {
+      // Early reject via Content-Length header, without sending the body.
+      const early = await sendRaw(
+        harness.appPort,
+        `POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer ${KEY_ONE}\r\nContent-Length: 99999999\r\n\r\n`,
+      )
+      assert.match(early, /HTTP\/1\.1 413/)
+
+      // Reject while streaming a body larger than the limit. The server stops
+      // reading, answers 413 and may reset the connection while the oversized
+      // body is still in flight; both outcomes are acceptable.
+      try {
+        const streamed = await sendRaw(
+          harness.appPort,
+          `POST /mcp HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer ${KEY_ONE}\r\n`
+            + `Content-Type: application/json\r\nContent-Length: 1048577\r\n\r\n`
+            + 'x'.repeat(1048577),
+        )
+        assert.match(streamed, /HTTP\/1\.1 413/)
+      } catch (error) {
+        assert.equal((error as NodeJS.ErrnoException).code, 'ECONNRESET')
+      }
+
+      // The server still serves other requests afterwards.
+      const health = await fetch(`http://127.0.0.1:${harness.appPort}/healthz`)
+      assert.equal(health.status, 200)
+    } finally {
+      await harness.close()
+    }
+  })
+})
+
+/** Sends a raw request over a TCP socket and returns everything the server answers. */
+function sendRaw(port: number, payload: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const socket: Socket = netConnect(port, '127.0.0.1')
+    let data = ''
+    socket.on('connect', () => socket.write(payload))
+    socket.on('data', (chunk: Buffer) => {
+      data += chunk.toString('utf8')
+      socket.end()
+    })
+    socket.on('close', () => resolve(data))
+    socket.on('error', reject)
+  })
+}

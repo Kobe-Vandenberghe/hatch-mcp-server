@@ -9,6 +9,7 @@ export interface Config {
   host: string
   mcpPath: string
   hatchRequestTimeoutMs: number
+  maxBodyBytes: number
   allowedOrigins: string[]
   allowedHosts: string[]
   logLevel: LogLevel
@@ -31,6 +32,7 @@ const envSchema = z.object({
     .regex(/^[^?#\s]+$/, 'MCP_PATH must be a path without query, fragment or whitespace')
     .default('/mcp'),
   HATCH_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(15000),
+  MAX_BODY_BYTES: z.coerce.number().int().positive().default(1048576),
   ALLOWED_ORIGINS: z.string().default(''),
   ALLOWED_HOSTS: z.string().default(''),
   LOG_LEVEL: z.enum(LOG_LEVELS).default('info'),
@@ -77,6 +79,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): Config {
     host: parsed.data.HOST,
     mcpPath: parsed.data.MCP_PATH.replace(/\/+$/, '') || '/',
     hatchRequestTimeoutMs: parsed.data.HATCH_REQUEST_TIMEOUT_MS,
+    maxBodyBytes: parsed.data.MAX_BODY_BYTES,
     allowedOrigins: csv(parsed.data.ALLOWED_ORIGINS),
     allowedHosts: csv(parsed.data.ALLOWED_HOSTS),
     logLevel: parsed.data.LOG_LEVEL,

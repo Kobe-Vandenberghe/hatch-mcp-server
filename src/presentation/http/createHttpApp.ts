@@ -1,6 +1,4 @@
-import {
-  StreamableHTTPServerTransport,
-} from '@modelcontextprotocol/sdk/server/streamableHttp.js'
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import {
   createServer,
   type IncomingMessage,
@@ -8,15 +6,23 @@ import {
   type ServerResponse,
 } from 'node:http'
 import type { ApiKey } from '../../domain/ApiKey.js'
-import { FetchHatchApi } from '../../infrastructure/http/FetchHatchApi.js'
-import type { Logger } from '../../infrastructure/logging/Logger.js'
-import type { Config } from '../../infrastructure/config/Config.js'
+import type { HatchApiFactory } from '../../application/ports/HatchApi.js'
+import type { Logger as LoggerPort } from '../../application/ports/Logger.js'
 import { createMcpServer } from '../mcp/createMcpServer.js'
 import { authenticateRequest, unauthorizedResponse } from './bearerAuth.js'
 
+/** Presentation-layer settings, independent of any infrastructure config loader. */
+export interface HttpAppSettings {
+  mcpPath: string
+  maxBodyBytes: number
+  allowedOrigins: string[]
+  allowedHosts: string[]
+}
+
 export interface HttpAppOptions {
-  config: Config
-  logger: Logger
+  settings: HttpAppSettings
+  logger: LoggerPort
+  hatchApiFactory: HatchApiFactory
 }
 
 function sendJson(response: ServerResponse, status: number, headers: Record<string, string>, body: unknown): void {
@@ -28,26 +34,62 @@ function matchesPath(pathname: string, configured: string): boolean {
   return pathname === configured || pathname === `${configured}/`
 }
 
-function originAllowed(config: Config, origin: string | undefined): boolean {
-  if (config.allowedOrigins.length === 0 || origin === undefined) {
+function originAllowed(settings: HttpAppSettings, origin: string | undefined): boolean {
+  if (settings.allowedOrigins.length === 0 || origin === undefined) {
     return true
   }
-  return config.allowedOrigins.includes(origin)
+  return settings.allowedOrigins.includes(origin)
 }
 
-function hostAllowed(config: Config, host: string | undefined): boolean {
-  if (config.allowedHosts.length === 0 || host === undefined) {
+function hostAllowed(settings: HttpAppSettings, host: string | undefined): boolean {
+  if (settings.allowedHosts.length === 0 || host === undefined) {
     return true
   }
-  return config.allowedHosts.includes(host)
+  return settings.allowedHosts.includes(host)
 }
 
-function readBody(request: IncomingMessage): Promise<string> {
-  return new Promise((resolve, reject) => {
+function contentLengthOf(request: IncomingMessage): number | undefined {
+  const header = request.headers['content-length']
+  if (header === undefined) {
+    return undefined
+  }
+  const value = Number(header)
+  return Number.isFinite(value) ? value : undefined
+}
+
+type BodyResult = { ok: true; body: string } | { ok: false }
+
+/**
+ * Reads the request body with a hard size limit: rejects early on a
+ * `Content-Length` above the limit and stops reading once the counted bytes
+ * exceed it. Resolves `{ ok: false }` when the body is too large.
+ */
+function readBody(request: IncomingMessage, maxBodyBytes: number): Promise<BodyResult> {
+  const contentLength = contentLengthOf(request)
+  if (contentLength !== undefined && contentLength > maxBodyBytes) {
+    return Promise.resolve({ ok: false })
+  }
+  return new Promise((resolve) => {
     const chunks: Buffer[] = []
-    request.on('data', (chunk: Buffer) => chunks.push(chunk))
-    request.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
-    request.on('error', reject)
+    let total = 0
+    let settled = false
+    const finish = (result: BodyResult): void => {
+      if (!settled) {
+        settled = true
+        resolve(result)
+      }
+    }
+    request.on('data', (chunk: Buffer) => {
+      total += chunk.length
+      if (total > maxBodyBytes) {
+        request.removeAllListeners('data')
+        finish({ ok: false })
+        return
+      }
+      chunks.push(chunk)
+    })
+    request.on('end', () => finish({ ok: true, body: Buffer.concat(chunks).toString('utf8') }))
+    request.on('error', () => finish({ ok: false }))
   })
 }
 
@@ -57,19 +99,19 @@ async function handleMcpPost(
   options: HttpAppOptions,
   apiKey: ApiKey,
 ): Promise<void> {
-  const raw = await readBody(request)
+  const body = await readBody(request, options.settings.maxBodyBytes)
+  if (!body.ok) {
+    sendJson(response, 413, { Connection: 'close' }, { error: 'Request body too large' })
+    return
+  }
   let parsedBody: unknown
   try {
-    parsedBody = JSON.parse(raw)
+    parsedBody = JSON.parse(body.body)
   } catch {
     sendJson(response, 400, {}, { error: 'Request body must be JSON' })
     return
   }
-  const hatchApi = new FetchHatchApi({
-    baseUrl: options.config.hatchApiBaseUrl,
-    timeoutMs: options.config.hatchRequestTimeoutMs,
-    apiKey,
-  })
+  const hatchApi = options.hatchApiFactory(apiKey)
   const server = createMcpServer(hatchApi)
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined })
   response.on('close', () => {
@@ -82,15 +124,30 @@ async function handleMcpPost(
 
 /** Creates the HTTP server: public `/healthz`, authenticated stateless MCP endpoint. */
 export function createHttpApp(options: HttpAppOptions): Server {
-  const { config, logger } = options
+  const { settings, logger } = options
   return createServer((request, response) => {
-    void handleRequest(request, response, options)
+    handleRequest(request, response).catch((error: unknown) => {
+      logger.error('request handling failed', {
+        error: error instanceof Error ? error.message : String(error),
+      })
+      if (!response.headersSent) {
+        sendJson(response, 500, {}, { error: 'Internal server error' })
+      } else {
+        response.end()
+      }
+    })
   })
 
-  async function handleRequest(request: IncomingMessage, response: ServerResponse, appOptions: HttpAppOptions): Promise<void> {
+  async function handleRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const startedAt = Date.now()
-    const url = new URL(request.url ?? '/', 'http://localhost')
     const method = request.method ?? 'GET'
+    let url: URL
+    try {
+      url = new URL(request.url ?? '/', 'http://localhost')
+    } catch {
+      sendJson(response, 400, {}, { error: 'Malformed request target' })
+      return
+    }
     response.on('finish', () => {
       logger.info('request', {
         method,
@@ -110,16 +167,16 @@ export function createHttpApp(options: HttpAppOptions): Server {
       return
     }
 
-    if (!matchesPath(url.pathname, config.mcpPath)) {
+    if (!matchesPath(url.pathname, settings.mcpPath)) {
       sendJson(response, 404, {}, { error: 'Not found' })
       return
     }
 
-    if (!originAllowed(config, request.headers.origin)) {
+    if (!originAllowed(settings, request.headers.origin)) {
       sendJson(response, 403, {}, { error: 'Origin not allowed' })
       return
     }
-    if (!hostAllowed(config, request.headers.host)) {
+    if (!hostAllowed(settings, request.headers.host)) {
       sendJson(response, 403, {}, { error: 'Host not allowed' })
       return
     }
@@ -127,7 +184,7 @@ export function createHttpApp(options: HttpAppOptions): Server {
     const auth = authenticateRequest(request)
     if (!auth.ok) {
       const unauthorized = unauthorizedResponse()
-      sendJson(response, unauthorized.status, unauthorized.headers, JSON.parse(unauthorized.body))
+      sendJson(response, unauthorized.status, unauthorized.headers, unauthorized.body)
       return
     }
 
@@ -137,16 +194,16 @@ export function createHttpApp(options: HttpAppOptions): Server {
     }
 
     try {
-      await handleMcpPost(request, response, appOptions, auth.apiKey)
+      await handleMcpPost(request, response, options, auth.apiKey)
     } catch (error) {
+      logger.error('mcp request failed', {
+        error: error instanceof Error ? error.message : String(error),
+      })
       if (!response.headersSent) {
         sendJson(response, 500, {}, { error: 'Internal server error' })
       } else {
         response.end()
       }
-      logger.error('mcp request failed', {
-        error: error instanceof Error ? error.message : String(error),
-      })
     }
   }
 }

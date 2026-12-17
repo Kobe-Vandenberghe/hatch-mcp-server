@@ -52,6 +52,7 @@ context), and "stop deployment" (Hatch has no such endpoint).
 | `HOST` | `0.0.0.0` | Listen address. |
 | `MCP_PATH` | `/mcp` | Path of the MCP endpoint. |
 | `HATCH_REQUEST_TIMEOUT_MS` | `15000` | Timeout per Hatch call. |
+| `MAX_BODY_BYTES` | `1048576` | Maximum accepted MCP request body size in bytes; larger bodies get 413. |
 | `ALLOWED_ORIGINS` | *(empty)* | Comma list; requests with another `Origin` get 403. Requests without `Origin` are allowed. |
 | `ALLOWED_HOSTS` | *(empty)* | Comma list; other `Host` headers get 403. |
 | `LOG_LEVEL` | `info` | `debug` \| `info` \| `warn` \| `error`. |
