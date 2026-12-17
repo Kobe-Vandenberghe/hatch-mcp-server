@@ -3,12 +3,14 @@ import { describe, it } from 'node:test'
 import { redactAkTokens, Logger } from '../../src/infrastructure/logging/Logger.js'
 
 describe('redactAkTokens', () => {
-  it('masks ak_ tokens anywhere in a string', () => {
+  it('masks ak_ tokens of at least 8 key characters', () => {
     assert.equal(redactAkTokens('failed for key ak_abc123-XYZ_def'), 'failed for key [REDACTED]')
-    assert.equal(redactAkTokens('Bearer ak_1 ak_2'), 'Bearer [REDACTED] [REDACTED]')
+    assert.equal(redactAkTokens('Bearer ak_12345678 ak_99999999'), 'Bearer [REDACTED] [REDACTED]')
   })
 
-  it('leaves strings without tokens untouched', () => {
+  it('leaves short ak_ fragments and ordinary words untouched (F5)', () => {
+    assert.equal(redactAkTokens('Bearer ak_1 ak_2'), 'Bearer ak_1 ak_2')
+    assert.equal(redactAkTokens('value break_even stays'), 'value break_even stays')
     assert.equal(redactAkTokens('nothing to see'), 'nothing to see')
   })
 })
@@ -41,8 +43,8 @@ describe('Logger', () => {
 
   it('redacts ak_ tokens in the message itself', () => {
     const { lines, logger } = capture('info')
-    logger.error('key ak_leakme rejected')
-    assert.ok(!lines[0]?.includes('ak_leakme'))
+    logger.error('key ak_leakme-12345678 rejected')
+    assert.ok(!lines[0]?.includes('ak_leakme-12345678'))
     assert.ok(lines[0]?.includes('[REDACTED]'))
   })
 

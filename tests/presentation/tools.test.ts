@@ -55,6 +55,8 @@ const EXPECTED_READ_ONLY = new Set([
 
 const EXPECTED_DESTRUCTIVE = new Set(['hatch_delete_project', 'hatch_delete_env_var'])
 
+const UUID2 = '123e4567-e89b-12d3-a456-426614174009'
+
 const EXPECTED_IDEMPOTENT = new Set([
   'hatch_rename_project',
   'hatch_update_build_settings',
@@ -221,6 +223,9 @@ describe('tool input validation (AC5)', () => {
     { name: 'invalid env var scope', tool: 'hatch_create_env_var', args: { projectId: UUID, key: 'K', value: 'v', scope: 'ALL' } },
     { name: 'update env var without any field', tool: 'hatch_update_env_var', args: { projectId: UUID, envVarId: UUID } },
     { name: 'invalid installationId', tool: 'hatch_list_repositories', args: { installationId: -5 } },
+    { name: 'empty env var value', tool: 'hatch_create_env_var', args: { projectId: UUID, key: 'K', value: '', scope: 'RUNTIME' } },
+    { name: 'env var value above 8192 bytes', tool: 'hatch_create_env_var', args: { projectId: UUID, key: 'K', value: 'x'.repeat(8193), scope: 'RUNTIME' } },
+    { name: 'env var value above 8192 bytes on update', tool: 'hatch_update_env_var', args: { projectId: UUID, envVarId: UUID, value: 'ä'.repeat(4097) } },
     { name: 'extra envVars on create project is rejected', tool: 'hatch_create_project', args: { projectType: 'WEBSITE', name: 'n', slug: 's', repositoryId: 1, branch: 'main', buildProfile: 'NODE', envVars: [{ key: 'A', value: 'B' }] } },
   ]
 
@@ -270,5 +275,155 @@ describe('tool handlers', () => {
     assert.equal(result.isError, true)
     const text = result.content[0]?.type === 'text' ? result.content[0].text : ''
     assert.match(text, /invalid, expired or revoked/)
+  })
+})
+
+interface ToolCallCase {
+  name: string
+  tool: string
+  args?: Record<string, unknown>
+  endpoint: string
+  callArgs: unknown[]
+}
+
+/** Every tool called with valid input must hit exactly its port method with exactly its args (F4). */
+const TOOL_CALL_CASES: ToolCallCase[] = [
+  { name: 'get current user', tool: 'hatch_get_current_user', endpoint: 'getCurrentUser', callArgs: [] },
+  { name: 'list projects', tool: 'hatch_list_projects', endpoint: 'listProjects', callArgs: [] },
+  { name: 'get project', tool: 'hatch_get_project', args: { projectId: UUID }, endpoint: 'getProject', callArgs: [UUID] },
+  {
+    name: 'create project drops absent optionals',
+    tool: 'hatch_create_project',
+    args: { projectType: 'WEBSITE', name: 'n', slug: 's', repositoryId: 3, branch: 'main', buildProfile: 'NODE' },
+    endpoint: 'createProject',
+    callArgs: [{ projectType: 'WEBSITE', name: 'n', slug: 's', repositoryId: 3, branch: 'main', buildProfile: 'NODE' }],
+  },
+  {
+    name: 'create project keeps provided optionals',
+    tool: 'hatch_create_project',
+    args: {
+      projectType: 'WEBSITE',
+      name: 'n',
+      slug: 's',
+      repositoryId: 3,
+      branch: 'main',
+      buildProfile: 'NODE',
+      rootDirectory: '.',
+      buildCommand: 'pnpm build',
+      outputDirectory: 'dist',
+      internalPort: 8080,
+    },
+    endpoint: 'createProject',
+    callArgs: [
+      {
+        projectType: 'WEBSITE',
+        name: 'n',
+        slug: 's',
+        repositoryId: 3,
+        branch: 'main',
+        buildProfile: 'NODE',
+        rootDirectory: '.',
+        buildCommand: 'pnpm build',
+        outputDirectory: 'dist',
+        internalPort: 8080,
+      },
+    ],
+  },
+  {
+    name: 'create MCP project keeps MCP-only fields',
+    tool: 'hatch_create_project',
+    args: { projectType: 'MCP', name: 'n', slug: 's', repositoryId: 3, branch: 'main', endpointPath: '/mcp', serverTransport: 'STREAMABLE_HTTP' },
+    endpoint: 'createProject',
+    callArgs: [{ projectType: 'MCP', name: 'n', slug: 's', repositoryId: 3, branch: 'main', endpointPath: '/mcp', serverTransport: 'STREAMABLE_HTTP' }],
+  },
+  { name: 'rename project', tool: 'hatch_rename_project', args: { projectId: UUID, name: 'New name' }, endpoint: 'renameProject', callArgs: [UUID, 'New name'] },
+  {
+    name: 'update build settings passes only provided fields',
+    tool: 'hatch_update_build_settings',
+    args: { projectId: UUID, automaticDeploymentsEnabled: false, internalPort: 3000 },
+    endpoint: 'updateBuildSettings',
+    callArgs: [UUID, { automaticDeploymentsEnabled: false, internalPort: 3000 }],
+  },
+  { name: 'delete project', tool: 'hatch_delete_project', args: { projectId: UUID }, endpoint: 'deleteProject', callArgs: [UUID] },
+  { name: 'list env vars', tool: 'hatch_list_env_vars', args: { projectId: UUID }, endpoint: 'listEnvVars', callArgs: [UUID] },
+  {
+    name: 'create env var drops absent isSecret',
+    tool: 'hatch_create_env_var',
+    args: { projectId: UUID, key: 'K', value: 'v', scope: 'BOTH' },
+    endpoint: 'createEnvVar',
+    callArgs: [UUID, { key: 'K', value: 'v', scope: 'BOTH' }],
+  },
+  {
+    name: 'create env var keeps isSecret',
+    tool: 'hatch_create_env_var',
+    args: { projectId: UUID, key: 'K', value: 'v', scope: 'BUILD', isSecret: true },
+    endpoint: 'createEnvVar',
+    callArgs: [UUID, { key: 'K', value: 'v', scope: 'BUILD', isSecret: true }],
+  },
+  {
+    name: 'update env var passes only provided fields',
+    tool: 'hatch_update_env_var',
+    args: { projectId: UUID, envVarId: UUID2, isSecret: false },
+    endpoint: 'updateEnvVar',
+    callArgs: [UUID, UUID2, { isSecret: false }],
+  },
+  { name: 'delete env var', tool: 'hatch_delete_env_var', args: { projectId: UUID, envVarId: UUID2 }, endpoint: 'deleteEnvVar', callArgs: [UUID, UUID2] },
+  { name: 'deploy project', tool: 'hatch_deploy_project', args: { projectId: UUID }, endpoint: 'deployProject', callArgs: [UUID] },
+  { name: 'list deployment overview', tool: 'hatch_list_deployment_overview', endpoint: 'listDeploymentOverview', callArgs: [] },
+  {
+    name: 'list project deployments with cursor',
+    tool: 'hatch_list_project_deployments',
+    args: { projectId: UUID, limit: 5, beforeId: UUID2, beforeTime: '2026-01-01T00:00:00.000Z' },
+    endpoint: 'listProjectDeployments',
+    callArgs: [UUID, { limit: 5, beforeId: UUID2, beforeTime: '2026-01-01T00:00:00.000Z' }],
+  },
+  {
+    name: 'list project deployments without cursor',
+    tool: 'hatch_list_project_deployments',
+    args: { projectId: UUID },
+    endpoint: 'listProjectDeployments',
+    callArgs: [UUID, {}],
+  },
+  { name: 'get deployment', tool: 'hatch_get_deployment', args: { deploymentId: UUID }, endpoint: 'getDeployment', callArgs: [UUID] },
+  {
+    name: 'read deployment logs',
+    tool: 'hatch_read_deployment_logs',
+    args: { deploymentId: UUID, buildAttemptId: UUID2, afterSequence: 3, limit: 10 },
+    endpoint: 'readDeploymentLogs',
+    callArgs: [UUID, UUID2, { afterSequence: 3, limit: 10 }],
+  },
+  { name: 'get github installation', tool: 'hatch_get_github_installation', endpoint: 'getGithubInstallation', callArgs: [] },
+  { name: 'list repositories filtered', tool: 'hatch_list_repositories', args: { installationId: 5 }, endpoint: 'listRepositories', callArgs: [5] },
+  { name: 'list repositories unfiltered', tool: 'hatch_list_repositories', endpoint: 'listRepositories', callArgs: [undefined] },
+  { name: 'list repository branches', tool: 'hatch_list_repository_branches', args: { repositoryId: 42 }, endpoint: 'listRepositoryBranches', callArgs: [42] },
+]
+
+describe('tool calls hit their port method (F4)', () => {
+  for (const toolCase of TOOL_CALL_CASES) {
+    it(`${toolCase.tool} (${toolCase.name})`, async () => {
+      const api = new FakeHatchApi()
+      const client = await connectClient(api)
+      const result = await call(client, toolCase.tool, toolCase.args)
+      assert.equal(result.isError, undefined, `unexpected tool error for ${toolCase.name}`)
+      assert.equal(api.calls.length, 1)
+      assert.deepEqual(api.calls[0], { endpoint: toolCase.endpoint, args: toolCase.callArgs })
+    })
+  }
+
+  it('accepts an env var value of exactly 8192 UTF-8 bytes (F7)', async () => {
+    const api = new FakeHatchApi()
+    const client = await connectClient(api)
+    const value = 'x'.repeat(8192)
+    const result = await call(client, 'hatch_create_env_var', {
+      projectId: UUID,
+      key: 'K',
+      value,
+      scope: 'RUNTIME',
+    })
+    assert.equal(result.isError, undefined)
+    assert.deepEqual(api.calls[0], {
+      endpoint: 'createEnvVar',
+      args: [UUID, { key: 'K', value, scope: 'RUNTIME' }],
+    })
   })
 })

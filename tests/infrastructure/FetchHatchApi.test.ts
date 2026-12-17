@@ -220,3 +220,114 @@ describe('FetchHatchApi', () => {
     await assert.rejects(fake.api.listProjects(), HatchApiError)
   })
 })
+
+const UUID = '123e4567-e89b-12d3-a456-426614174000'
+const UUID2 = '123e4567-e89b-12d3-a456-426614174009'
+
+interface PortCase {
+  name: string
+  run: (api: FetchHatchApi) => Promise<unknown>
+  method: string
+  pathname: string
+  search?: string
+  body?: unknown
+  emptyResponse?: boolean
+}
+
+/** One case per HatchApi port method: exact method, pathname, query and body (F4/AC4). */
+const PORT_CASES: PortCase[] = [
+  { name: 'getCurrentUser', run: (api) => api.getCurrentUser(), method: 'GET', pathname: '/api/iam/me' },
+  { name: 'listProjects', run: (api) => api.listProjects(), method: 'GET', pathname: '/api/projects' },
+  { name: 'getProject', run: (api) => api.getProject(UUID), method: 'GET', pathname: `/api/projects/${UUID}` },
+  {
+    name: 'createProject',
+    run: (api) => api.createProject({ projectType: 'MCP', name: 'bot', slug: 'bot', repositoryId: 3, branch: 'main', startCommand: 'node .' }),
+    method: 'POST',
+    pathname: '/api/projects',
+    body: { projectType: 'MCP', name: 'bot', slug: 'bot', repositoryId: 3, branch: 'main', startCommand: 'node .' },
+  },
+  {
+    name: 'renameProject',
+    run: (api) => api.renameProject(UUID, 'Renamed'),
+    method: 'PATCH',
+    pathname: `/api/projects/${UUID}`,
+    body: { name: 'Renamed' },
+  },
+  {
+    name: 'updateBuildSettings',
+    run: (api) => api.updateBuildSettings(UUID, { branch: 'dev', automaticDeploymentsEnabled: true }),
+    method: 'PATCH',
+    pathname: `/api/projects/${UUID}/build-settings`,
+    body: { branch: 'dev', automaticDeploymentsEnabled: true },
+  },
+  { name: 'deleteProject', run: (api) => api.deleteProject(UUID), method: 'DELETE', pathname: `/api/projects/${UUID}`, emptyResponse: true },
+  { name: 'listEnvVars', run: (api) => api.listEnvVars(UUID), method: 'GET', pathname: `/api/projects/${UUID}/env-vars` },
+  {
+    name: 'createEnvVar',
+    run: (api) => api.createEnvVar(UUID, { key: 'K', value: 'v', scope: 'BOTH', isSecret: true }),
+    method: 'POST',
+    pathname: `/api/projects/${UUID}/env-vars`,
+    body: { key: 'K', value: 'v', scope: 'BOTH', isSecret: true },
+  },
+  {
+    name: 'updateEnvVar',
+    run: (api) => api.updateEnvVar(UUID, UUID2, { value: 'v2', scope: 'RUNTIME' }),
+    method: 'PATCH',
+    pathname: `/api/projects/${UUID}/env-vars/${UUID2}`,
+    body: { value: 'v2', scope: 'RUNTIME' },
+  },
+  { name: 'deleteEnvVar', run: (api) => api.deleteEnvVar(UUID, UUID2), method: 'DELETE', pathname: `/api/projects/${UUID}/env-vars/${UUID2}`, emptyResponse: true },
+  { name: 'deployProject', run: (api) => api.deployProject(UUID), method: 'POST', pathname: `/api/projects/${UUID}/deployments`, body: {} },
+  { name: 'listDeploymentOverview', run: (api) => api.listDeploymentOverview(), method: 'GET', pathname: '/api/deployment-overview' },
+  {
+    name: 'listProjectDeployments',
+    run: (api) => api.listProjectDeployments(UUID, { limit: 5, beforeId: UUID2, beforeTime: '2026-01-01T00:00:00.000Z' }),
+    method: 'GET',
+    pathname: `/api/projects/${UUID}/deployments`,
+    search: '?limit=5&beforeId=123e4567-e89b-12d3-a456-426614174009&beforeTime=2026-01-01T00%3A00%3A00.000Z',
+  },
+  { name: 'getDeployment', run: (api) => api.getDeployment(UUID), method: 'GET', pathname: `/api/deployments/${UUID}` },
+  {
+    name: 'readDeploymentLogs',
+    run: (api) => api.readDeploymentLogs(UUID, UUID2, { afterSequence: 3, limit: 10 }),
+    method: 'GET',
+    pathname: `/api/deployments/${UUID}/attempts/${UUID2}/logs`,
+    search: '?afterSequence=3&limit=10',
+  },
+  { name: 'getGithubInstallation', run: (api) => api.getGithubInstallation(), method: 'GET', pathname: '/api/repositories/installations' },
+  {
+    name: 'listRepositories',
+    run: (api) => api.listRepositories(5),
+    method: 'GET',
+    pathname: '/api/repositories',
+    search: '?installationId=5',
+  },
+  { name: 'listRepositoryBranches', run: (api) => api.listRepositoryBranches(42), method: 'GET', pathname: '/api/repositories/42/branches' },
+]
+
+describe('FetchHatchApi port coverage (AC4, F4)', () => {
+  for (const portCase of PORT_CASES) {
+    it(`${portCase.method} ${portCase.pathname}`, async () => {
+      const fake = createFakeFetch()
+      fake.respondWith(portCase.emptyResponse ? new Response(null, { status: 204 }) : jsonResponse({ ok: true }))
+      await portCase.run(fake.api)
+      const call = onlyCall(fake)
+      assert.equal(call.method, portCase.method, 'method')
+      assert.equal(call.url.pathname, portCase.pathname, 'pathname')
+      assert.equal(call.url.search, portCase.search ?? '', 'search')
+      assert.equal(call.headers['authorization'], 'Bearer ak_fetch_test_key', 'authorization')
+      if (portCase.body === undefined) {
+        assert.equal(call.body, undefined, 'body must be absent')
+      } else {
+        assert.deepEqual(JSON.parse(call.body ?? 'null'), portCase.body, 'body')
+      }
+    })
+  }
+
+  it('URL-encodes path segments (F19)', async () => {
+    const fake = createFakeFetch()
+    fake.respondWith(jsonResponse({ project: {} }))
+    await fake.api.getProject('a/b?c')
+    assert.equal(onlyCall(fake).url.pathname, '/api/projects/a%2Fb%3Fc')
+  })
+})
