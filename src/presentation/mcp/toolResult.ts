@@ -1,9 +1,9 @@
 import type { CallToolResult, TextContent } from '@modelcontextprotocol/sdk/types.js'
 import { HatchApiError } from '../../application/HatchApiError.js'
-import { redactAkTokens } from '../../infrastructure/logging/Logger.js'
+import { redactAkTokens } from '../../domain/redact.js'
 
 function textContent(text: string): TextContent {
-  return { type: 'text', text: redactAkTokens(text) }
+  return { type: 'text', text }
 }
 
 /** Successful result with the Hatch JSON body as pretty-printed text (+ structuredContent). */
@@ -19,7 +19,11 @@ export function messageResult(text: string): CallToolResult {
   return { content: [textContent(text)] }
 }
 
-/** Maps any thrown error to an `isError: true` tool result without leaking the API key. */
+/**
+ * Maps any thrown error to an `isError: true` tool result. Error text is the
+ * only place redaction runs: successful Hatch payloads are passed through
+ * untouched, and errors never contain the caller's API key.
+ */
 export function errorResult(error: unknown): CallToolResult {
   if (error instanceof HatchApiError) {
     if (error.status === 401) {
@@ -34,7 +38,10 @@ export function errorResult(error: unknown): CallToolResult {
       }
     }
     const detail = error.detail === undefined ? '' : `: ${error.detail}`
-    return { isError: true, content: [textContent(`${error.status} ${error.title}${detail}`)] }
+    return {
+      isError: true,
+      content: [textContent(redactAkTokens(`${error.status} ${error.title}${detail}`))],
+    }
   }
   const reason = error instanceof Error ? error.message : String(error)
   return {

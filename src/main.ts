@@ -1,23 +1,26 @@
-import { loadConfig, type Config } from './infrastructure/config/Config.js'
-import { createHttpApp } from './presentation/http/createHttpApp.js'
+import { loadConfig } from './infrastructure/config/Config.js'
+import { FetchHatchApi } from './infrastructure/http/FetchHatchApi.js'
 import { Logger } from './infrastructure/logging/Logger.js'
-
-function createStdoutLogger(config: Config): Logger {
-  return new Logger(config.logLevel, (line) => process.stdout.write(`${line}\n`))
-}
+import { createHttpApp } from './presentation/http/createHttpApp.js'
 
 function main(): void {
-  let config: Config
-  try {
-    config = loadConfig(process.env)
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
-    process.stderr.write(`hatch-mcp-server: cannot start: ${message}\n`)
-    process.exit(1)
-  }
-
-  const logger = createStdoutLogger(config)
-  const server = createHttpApp({ config, logger })
+  const config = loadConfigOrExit()
+  const logger = new Logger(config.logLevel, (line) => process.stdout.write(`${line}\n`))
+  const server = createHttpApp({
+    settings: {
+      mcpPath: config.mcpPath,
+      maxBodyBytes: config.maxBodyBytes,
+      allowedOrigins: config.allowedOrigins,
+      allowedHosts: config.allowedHosts,
+    },
+    logger,
+    hatchApiFactory: (apiKey) =>
+      new FetchHatchApi({
+        baseUrl: config.hatchApiBaseUrl,
+        timeoutMs: config.hatchRequestTimeoutMs,
+        apiKey,
+      }),
+  })
 
   server.on('error', (error) => {
     logger.error('server error', { error: error.message })
@@ -29,7 +32,7 @@ function main(): void {
       host: config.host,
       port: config.port,
       mcpPath: config.mcpPath,
-      hatchApiBaseUrl: config.hatchApiBaseUrl,
+      origin: new URL(config.hatchApiBaseUrl).origin,
     })
   })
 
@@ -50,6 +53,16 @@ function main(): void {
 
   process.on('SIGTERM', () => shutdown('SIGTERM'))
   process.on('SIGINT', () => shutdown('SIGINT'))
+}
+
+function loadConfigOrExit(): ReturnType<typeof loadConfig> {
+  try {
+    return loadConfig(process.env)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    process.stderr.write(`hatch-mcp-server: cannot start: ${message}\n`)
+    process.exit(1)
+  }
 }
 
 main()

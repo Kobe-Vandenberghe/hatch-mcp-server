@@ -3,17 +3,7 @@ import { z } from 'zod'
 import type { CreateProjectBody, HatchApi, UpdateBuildSettingsBody } from '../../../application/ports/HatchApi.js'
 import { createProjectSchema, projectIdSchema, updateBuildSettingsSchema } from '../schemas.js'
 import { jsonResult, messageResult } from '../toolResult.js'
-import { DESTRUCTIVE, IDEMPOTENT_WRITE, READ_ONLY, WRITE, handler } from '../toolSupport.js'
-
-function omitUndefined<T extends object>(value: T): Partial<T> {
-  const result: Partial<T> = {}
-  for (const [key, entry] of Object.entries(value)) {
-    if (entry !== undefined) {
-      ;(result as Record<string, unknown>)[key] = entry
-    }
-  }
-  return result
-}
+import { DESTRUCTIVE, IDEMPOTENT_WRITE, READ_ONLY, WRITE, handler, omitUndefined } from '../toolSupport.js'
 
 export function registerProjectTools(server: McpServer, api: HatchApi): void {
   server.registerTool(

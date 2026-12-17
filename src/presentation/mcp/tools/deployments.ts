@@ -8,7 +8,7 @@ import {
   readDeploymentLogsSchema,
 } from '../schemas.js'
 import { jsonResult } from '../toolResult.js'
-import { READ_ONLY, WRITE, handler } from '../toolSupport.js'
+import { READ_ONLY, WRITE, handler, omitUndefined } from '../toolSupport.js'
 
 export function registerDeploymentTools(server: McpServer, api: HatchApi): void {
   server.registerTool(
@@ -44,14 +44,8 @@ export function registerDeploymentTools(server: McpServer, api: HatchApi): void 
       inputSchema: listProjectDeploymentsSchema,
     },
     handler(async (args: z.output<typeof listProjectDeploymentsSchema>) => {
-      const { projectId, limit, beforeId, beforeTime } = args
-      return jsonResult(
-        await api.listProjectDeployments(projectId, {
-          limit,
-          beforeId,
-          beforeTime,
-        }),
-      )
+      const { projectId, ...cursor } = args
+      return jsonResult(await api.listProjectDeployments(projectId, omitUndefined(cursor)))
     }),
   )
 

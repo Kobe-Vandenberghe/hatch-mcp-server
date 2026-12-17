@@ -1,7 +1,8 @@
+import type { LogFields, Logger as LoggerPort } from '../../application/ports/Logger.js'
+import { redactAkTokens } from '../../domain/redact.js'
 import type { LogLevel } from '../config/Config.js'
 
-const AK_TOKEN_PATTERN = /ak_[A-Za-z0-9_-]+/g
-const REDACTED = '[REDACTED]'
+export { redactAkTokens } from '../../domain/redact.js'
 
 const LEVEL_WEIGHTS: Record<LogLevel, number> = {
   debug: 10,
@@ -10,18 +11,12 @@ const LEVEL_WEIGHTS: Record<LogLevel, number> = {
   error: 40,
 }
 
-export type LogFields = Record<string, unknown>
 export type LogSink = (line: string) => void
-
-/** Replaces any `ak_…` token in a string. */
-export function redactAkTokens(value: string): string {
-  return value.replace(AK_TOKEN_PATTERN, REDACTED)
-}
 
 function redactValue(value: unknown, key?: string): unknown {
   if (typeof value === 'string') {
     if (key !== undefined && key.toLowerCase() === 'authorization') {
-      return REDACTED
+      return '[REDACTED]'
     }
     return redactAkTokens(value)
   }
@@ -42,7 +37,7 @@ function redactValue(value: unknown, key?: string): unknown {
  * JSON-lines logger. Every message and field is redacted before it is written:
  * the `authorization` key becomes `[REDACTED]` and any `ak_…` token is masked.
  */
-export class Logger {
+export class Logger implements LoggerPort {
   private readonly threshold: number
 
   constructor(

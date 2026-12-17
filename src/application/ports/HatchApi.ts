@@ -1,3 +1,5 @@
+import type { ApiKey } from '../../domain/ApiKey.js'
+
 export type JsonObject = { [key: string]: unknown }
 
 export interface CreateProjectBody {
@@ -85,3 +87,6 @@ export interface HatchApi {
   listRepositories(installationId: number | undefined): Promise<JsonObject>
   listRepositoryBranches(repositoryId: number): Promise<JsonObject>
 }
+
+/** Creates the per-request Hatch API implementation bound to one caller's key. */
+export type HatchApiFactory = (apiKey: ApiKey) => HatchApi

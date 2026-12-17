@@ -1,19 +1,9 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { z } from 'zod'
 import type { CreateEnvVarBody, HatchApi, UpdateEnvVarBody } from '../../../application/ports/HatchApi.js'
-import { envVarIdSchema, envVarScopeSchema, projectIdSchema, updateEnvVarSchema } from '../schemas.js'
+import { envVarIdSchema, envVarScopeSchema, envVarValueSchema, projectIdSchema, updateEnvVarSchema } from '../schemas.js'
 import { jsonResult, messageResult } from '../toolResult.js'
-import { DESTRUCTIVE, IDEMPOTENT_WRITE, READ_ONLY, WRITE, handler } from '../toolSupport.js'
-
-function omitUndefined<T extends object>(value: T): Partial<T> {
-  const result: Partial<T> = {}
-  for (const [key, entry] of Object.entries(value)) {
-    if (entry !== undefined) {
-      ;(result as Record<string, unknown>)[key] = entry
-    }
-  }
-  return result
-}
+import { DESTRUCTIVE, IDEMPOTENT_WRITE, READ_ONLY, WRITE, handler, omitUndefined } from '../toolSupport.js'
 
 export function registerEnvVarTools(server: McpServer, api: HatchApi): void {
   server.registerTool(
@@ -37,7 +27,7 @@ export function registerEnvVarTools(server: McpServer, api: HatchApi): void {
       inputSchema: z.object({
         projectId: projectIdSchema,
         key: z.string().min(1).max(200),
-        value: z.string().max(5000),
+        value: envVarValueSchema,
         scope: envVarScopeSchema,
         isSecret: z.boolean().optional(),
       }),
