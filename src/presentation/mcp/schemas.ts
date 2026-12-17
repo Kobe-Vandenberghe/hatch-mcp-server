@@ -11,6 +11,14 @@ export const buildAttemptIdSchema = z.uuid().transform(buildAttemptId)
 export const repositoryIdSchema = z.number().int().positive().transform(repositoryId)
 export const installationIdSchema = z.number().int().positive().transform(installationId)
 
+/** Hatch allows env var values of 1..8192 UTF-8 bytes. */
+export const envVarValueSchema = z
+  .string()
+  .min(1)
+  .refine((value) => Buffer.byteLength(value, 'utf8') <= 8192, {
+    message: 'value must be at most 8192 UTF-8 bytes',
+  })
+
 export const projectTypeSchema = z.enum(PROJECT_TYPES)
 export const buildProfileSchema = z.enum(BUILD_PROFILES)
 export const envVarScopeSchema = z.enum(ENV_VAR_SCOPES)
@@ -107,7 +115,7 @@ export const updateEnvVarSchema = z
   .object({
     projectId: projectIdSchema,
     envVarId: envVarIdSchema,
-    value: z.string().max(5000).optional(),
+    value: envVarValueSchema.optional(),
     scope: envVarScopeSchema.optional(),
     isSecret: z.boolean().optional(),
   })

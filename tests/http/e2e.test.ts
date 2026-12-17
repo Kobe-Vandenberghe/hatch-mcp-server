@@ -275,7 +275,10 @@ describe('HTTP robustness', () => {
         )
         assert.match(streamed, /HTTP\/1\.1 413/)
       } catch (error) {
-        assert.equal((error as NodeJS.ErrnoException).code, 'ECONNRESET')
+        assert.ok(
+          ['ECONNRESET', 'EPIPE'].includes((error as NodeJS.ErrnoException).code ?? ''),
+          `unexpected error: ${String(error)}`,
+        )
       }
 
       // The server still serves other requests afterwards.

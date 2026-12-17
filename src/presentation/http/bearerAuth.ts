@@ -3,21 +3,28 @@ import { ApiKey } from '../../domain/ApiKey.js'
 
 export type AuthResult = { ok: true; apiKey: ApiKey } | { ok: false }
 
-const UNAUTHORIZED_BODY = JSON.stringify({
-  jsonrpc: '2.0',
-  error: { code: -32001, message: 'Missing or invalid Authorization header. Send "Authorization: Bearer ak_…".' },
-  id: null,
-})
+interface JsonRpcErrorBody {
+  jsonrpc: '2.0'
+  error: { code: number; message: string }
+  id: null
+}
 
 /** Builds the 401 response required when the bearer key is missing or malformed. */
-export function unauthorizedResponse(): { status: 401; headers: Record<string, string>; body: string } {
+export function unauthorizedResponse(): { status: 401; headers: Record<string, string>; body: JsonRpcErrorBody } {
   return {
     status: 401,
     headers: {
       'Content-Type': 'application/json',
       'WWW-Authenticate': 'Bearer realm="hatch"',
     },
-    body: UNAUTHORIZED_BODY,
+    body: {
+      jsonrpc: '2.0',
+      error: {
+        code: -32001,
+        message: 'Missing or invalid Authorization header. Send "Authorization: Bearer ak_…".',
+      },
+      id: null,
+    },
   }
 }
 
